@@ -1,8 +1,14 @@
 import {
     isSpotify,
     serviceOf,
+    type CollectionPage,
+    type Cursor,
+    type LikeResult,
     type NowPlaying,
     type PlayerControl,
+    type SearchCollection,
+    type SearchKind,
+    type SearchPage,
     type SearchResults,
     type Service,
     type SpotifyInfo,
@@ -86,8 +92,6 @@ function on<T>(source: TrackSource, actions: { spotify: () => Promise<T>; youTub
     return isSpotify(source) ? actions.spotify() : actions.youTube(source)
 }
 
-const NO_SPOTIFY_RADIO = 'Spotify radio isn’t available from Music Bar'
-
 export const control = (source: TrackSource, action: PlayerControl) =>
     on(source, { spotify: () => spotify.control(action), youTube: (tab) => youtubeMusic.control(tab, action) })
 
@@ -100,11 +104,54 @@ export const setLoop = (source: TrackSource, enabled: boolean) =>
 export const showTab = (source: TrackSource) =>
     on(source, { spotify: () => spotify.show(), youTube: (tab) => youtubeMusic.showTab(tab) })
 
+/** The id of the track the Spotify app is on now. */
+async function currentSpotifyTrack(): Promise<string> {
+    const result = await spotify.read()
+    const trackId = result.state === 'ready' ? result.track?.trackId : undefined
+    if (!trackId) throw new Error('Spotify isn’t playing a song')
+    return trackId
+}
+
 export const startRadio = (source: TrackSource) =>
     on(source, {
-        spotify: () => Promise.reject(new Error(NO_SPOTIFY_RADIO)),
+        spotify: async () => spotify.startRadio(await currentSpotifyTrack()),
         youTube: (tab) => youtubeMusic.startRadio(tab),
     })
+
+/**
+ * Likes the playing song: in YouTube Music (a private window's song is liked
+ * from a new normal tab, see afterTabMade in youtube-music.ts), or saved to
+ * Liked Songs in Spotify, which needs the account.
+ */
+export function like(source: TrackSource, afterTabMade?: () => Promise<void>): Promise<LikeResult> {
+    return on<LikeResult>(source, {
+        spotify: async () => {
+            if (!spotifyAccount.isConnected()) return { status: 'signedOut' }
+            return { status: await spotifyAccount.like(await currentSpotifyTrack()) }
+        },
+        youTube: (tab) => youtubeMusic.likeNowPlaying(tab, afterTabMade),
+    })
+}
+
+/**
+ * Plays in the Spotify app through the Web API, which leaves its window
+ * alone (in the tray, say), else (no account, no Premium) by asking the app
+ * itself, which brings its window up for anything but a radio.
+ */
+async function spotifyPlay(viaApi: Parameters<typeof spotifyAccount.play>[0], fallbackUri: string): Promise<void> {
+    if (spotifyAccount.isConnected()) {
+        try {
+            return await spotifyAccount.play(viaApi)
+        } catch (error) {
+            // Only when Spotify said no (not Premium, not running): after a
+            // timeout it may have started already, and playing it again
+            // through the app would bring the window up.
+            if (!(error instanceof spotifyAccount.SpotifyApiError)) throw error
+            log.info(`playing through the Spotify app instead: ${describe(error)}`)
+        }
+    }
+    await spotify.openUri(fallbackUri)
+}
 
 function forService<T>(service: Service, actions: { spotify: () => Promise<T>; youTube: () => Promise<T> }): Promise<T> {
     if (service !== 'spotify' && service !== 'youtube-music') throw new Error('Invalid service')
@@ -113,7 +160,14 @@ function forService<T>(service: Service, actions: { spotify: () => Promise<T>; y
 }
 
 export const playNow = (service: Service, id: string) =>
-    forService(service, { spotify: () => spotify.playTrack(id), youTube: () => youtubeMusic.playNow(id) })
+    forService(service, {
+        spotify: () => {
+            if (!spotify.SPOTIFY_TRACK_ID.test(id)) throw new Error('Invalid Spotify track id')
+            const uri = `spotify:track:${id}`
+            return spotifyPlay({ uris: [uri] }, uri)
+        },
+        youTube: () => youtubeMusic.playNow(id),
+    })
 
 export const playNext = (service: Service, id: string) =>
     forService(service, {
@@ -126,15 +180,63 @@ export const playNext = (service: Service, id: string) =>
 
 export const startRadioFromSong = (service: Service, id: string) =>
     forService(service, {
-        spotify: () => Promise.reject(new Error(NO_SPOTIFY_RADIO)),
+        spotify: () => spotify.startRadio(id),
         youTube: () => youtubeMusic.startRadioFromSong(id),
     })
 
+/** Plays an album or playlist, from its start or from one of its songs. */
+export const playCollection = (collection: SearchCollection, fromId: string | null) =>
+    forService(collection?.service, {
+        spotify: () => {
+            if (!spotifyAccount.SPOTIFY_ID.test(collection.id) || (fromId && !spotifyAccount.SPOTIFY_ID.test(fromId))) {
+                throw new Error('Invalid album or playlist')
+            }
+            const context = `spotify:${collection.kind === 'album' ? 'album' : 'playlist'}:${collection.id}`
+            const offset = fromId ? `spotify:track:${fromId}` : undefined
+            // Without the Web API, the app can't start partway in: the song itself, then.
+            return spotifyPlay({ context, offset }, offset ?? context)
+        },
+        youTube: () => youtubeMusic.playCollection(collection, fromId),
+    })
+
+/** Queues a whole album or playlist after the current song. */
+export const queueCollection = (collection: SearchCollection) =>
+    forService(collection?.service, {
+        spotify: () => spotifyAccount.queueCollection(collection).then(() => {}),
+        youTube: () => youtubeMusic.queueCollection(collection),
+    })
+
+/** An album's or playlist's songs, a page at a time. */
+export async function collectionSongs(collection: SearchCollection, cursor: Cursor): Promise<CollectionPage> {
+    if (collection?.service === 'youtube-music') return youtubeMusicSearch.collectionSongs(collection, cursor)
+    try {
+        return await spotifyAccount.collectionSongs(collection, cursor)
+    } catch (error) {
+        log.warn(`opening a Spotify album or playlist failed: ${describe(error)}`)
+        return { status: 'error', message: describe(error) }
+    }
+}
+
+/** More of one kind of search result, from the service the results came from. */
+export async function searchMore(service: Service, query: string, kind: SearchKind, cursor: string): Promise<SearchPage> {
+    if (service === 'youtube-music') return youtubeMusicSearch.searchMore(query, kind, cursor)
+    const trimmed = typeof query === 'string' ? query.trim() : ''
+    if (!trimmed) return { status: 'ok', items: [], more: null }
+    try {
+        return await spotifyAccount.searchMore(trimmed, kind, cursor)
+    } catch (error) {
+        log.warn(`more spotify results failed: ${describe(error)}`)
+        return { status: 'error', message: describe(error) }
+    }
+}
+
 async function searchSpotify(query: string): Promise<SearchResults> {
     const trimmed = typeof query === 'string' ? query.trim() : ''
-    if (!trimmed) return { status: 'ok', service: 'spotify', suggestions: [], songs: [] }
+    if (!trimmed) {
+        return { status: 'ok', service: 'spotify', suggestions: [], songs: [], albums: [], playlists: [], more: { songs: null, albums: null, playlists: null } }
+    }
     try {
-        return { status: 'ok', service: 'spotify', suggestions: [], songs: await spotifyAccount.searchTracks(trimmed) }
+        return await spotifyAccount.search(trimmed)
     } catch (error) {
         // The query stays out of the log.
         log.warn(`spotify search failed: ${describe(error)}`)
@@ -165,6 +267,7 @@ export async function spotifyInfo(): Promise<SpotifyInfo> {
             clientId: account?.clientId ?? null,
             connectedAs: account ? (account.displayName ?? 'your account') : null,
             redirectUri: spotifyAccount.REDIRECT_URI,
+            needsReconnect: await spotifyAccount.needsReconnect(),
         },
         canLoop: spotify.canLoop(),
     }

@@ -1,7 +1,17 @@
 import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
 import { Command } from 'cmdk'
-import { ExternalLink, Globe, MousePointerClick, Pause, Play, Radio, RefreshCw, Repeat1, Search, Settings } from 'lucide-react'
-import { isSpotify, type BrowserName, type BrowserState, type BrowserStatus, type PlayerControl, type SearchSong } from '../shared/ipc'
+import { ChevronRight, ExternalLink, Globe, MousePointerClick, Pause, Play, Radio, RefreshCw, Repeat1, Search, Settings } from 'lucide-react'
+import {
+    isCollection,
+    isSpotify,
+    type BrowserName,
+    type BrowserState,
+    type BrowserStatus,
+    type PlayerControl,
+    type SearchCollection,
+    type SearchKind,
+    type SearchSong,
+} from '../shared/ipc'
 import {
     BROWSER_NAMES,
     canLoop,
@@ -13,13 +23,34 @@ import {
     useNowPlaying,
     WAITING,
 } from './now-playing'
-import { ListNote, SearchRow, SongRow, searchValue, songValue, useFullSearch, useSuggestions } from './search'
+import {
+    CollectionRow,
+    collectionValue,
+    ListNote,
+    MoreRow,
+    moreValue,
+    SearchRow,
+    showAllValue,
+    SongRow,
+    searchValue,
+    songValue,
+    useCollection,
+    useFullSearch,
+    usePagedResults,
+    useSuggestions,
+} from './search'
 import markUrl from '../../assets/mark.svg'
 import { hasModifier, isMac, keys, SCRIPTING_SETUP } from './platform'
 
 const PLAY_PAUSE_COMMAND = 'Play or Pause'
 const LOOP_COMMAND = 'Loop Current Song'
 const RADIO_COMMAND = 'Start Radio'
+// The opened album's or playlist's "Play" row, and the row that loads more of its songs.
+const PLAY_COLLECTION = 'collection:play'
+const MORE_IN_COLLECTION = 'more:collection'
+const SEARCH_KINDS: SearchKind[] = ['songs', 'albums', 'playlists']
+// How many of each kind the full search's summary shows.
+const SUMMARY: Record<SearchKind, number> = { songs: 5, albums: 4, playlists: 4 }
 
 const NOTICE_MS = 2500
 
@@ -79,10 +110,28 @@ export default function App() {
     // No suggestions without a usable YouTube Music tab to ask; the rows offer to open or load one.
     const live = useSuggestions(submitted === null && !nowPlaying.needsTab && !tabUnloaded ? query : '')
     const full = useFullSearch(submitted ?? '', searchAttempt)
+    // The full search grows a page at a time as the user goes down it.
+    const loaded = usePagedResults(full.results, submitted ?? '')
+    // An album or playlist the user opened from the results: its songs
+    // replace the list until esc goes back.
+    const [opened, setOpened] = useState<SearchCollection | null>(null)
+    const openedSongs = useCollection(opened)
+    // One kind of result on its own ("Show all songs"), loading more as the
+    // user goes down; null shows the summary of each.
+    const [showing, setShowing] = useState<SearchKind | null>(null)
+    // The summary shows the first few of each kind, however many have loaded.
+    const paged = loaded && {
+        ...loaded,
+        songs: showing === null ? loaded.songs.slice(0, SUMMARY.songs) : loaded.songs,
+        albums: showing === null ? loaded.albums.slice(0, SUMMARY.albums) : loaded.albums,
+        playlists: showing === null ? loaded.playlists.slice(0, SUMMARY.playlists) : loaded.playlists,
+    }
 
     const reset = () => {
         setQuery('')
         setSubmitted(null)
+        setOpened(null)
+        setShowing(null)
         setSelected(PLAY_PAUSE_COMMAND)
     }
 
@@ -115,27 +164,122 @@ export default function App() {
         }
     }, [])
 
-    // Land on the first song once a full search comes back.
-    const firstResult = full.results?.status === 'ok' ? full.results.songs[0] : undefined
+    // Land on the first song (or album, or playlist) once a full search comes back.
+    const firstResult =
+        full.results?.status === 'ok'
+            ? (full.results.songs[0] ?? full.results.albums[0] ?? full.results.playlists[0])
+            : undefined
     useEffect(() => {
-        if (firstResult) setSelected(songValue(firstResult))
+        if (firstResult) setSelected(isCollection(firstResult) ? collectionValue(firstResult) : songValue(firstResult))
     }, [firstResult])
 
     const changeQuery = (next: string) => {
         setQuery(next)
         setSubmitted(null)
+        setOpened(null)
+        setShowing(null)
         setSelected(next.trim() ? searchValue(next.trim()) : PLAY_PAUSE_COMMAND)
     }
 
     const submit = (searchQuery: string) => {
         setQuery(searchQuery)
         setSubmitted(searchQuery)
+        setShowing(null)
     }
 
-    const liveSongs = live.results?.status === 'ok' ? live.results.songs : []
-    const fullSongs = full.results?.status === 'ok' ? full.results.songs : []
-    const songsOnScreen = submitted === null ? liveSongs : fullSongs
+    const liveResults = live.results?.status === 'ok' ? live.results : null
+    const songsOnScreen = opened
+        ? (openedSongs?.songs ?? [])
+        : submitted === null
+          ? (liveResults?.songs ?? [])
+          : showing && showing !== 'songs'
+            ? []
+            : (paged?.songs ?? [])
+    const collectionsOnScreen = opened
+        ? []
+        : submitted === null
+          ? [...(liveResults?.albums ?? []), ...(liveResults?.playlists ?? [])]
+          : showing === 'songs'
+            ? []
+            : [...(showing !== 'playlists' ? (paged?.albums ?? []) : []), ...(showing !== 'albums' ? (paged?.playlists ?? []) : [])]
     const selectedSong = songsOnScreen.find((song) => songValue(song) === selected)
+    // An album or playlist row, or, inside one, its "Play" row.
+    const selectedCollection =
+        opened && selected === PLAY_COLLECTION ? opened : collectionsOnScreen.find((item) => collectionValue(item) === selected)
+
+    /**
+     * Shows all of one kind of result, from where the summary left off: the
+     * next page loads, and the selection moves on to its first.
+     */
+    const showAll = (kind: SearchKind) => {
+        if (!loaded) return
+        setShowing(kind)
+        // Already loaded (shown before): straight on to the next one.
+        const next = (loaded[kind] as (SearchSong | SearchCollection)[])[SUMMARY[kind]]
+        if (next) setSelected(isCollection(next) ? collectionValue(next) : songValue(next))
+        else setSelected(moreValue(kind))
+    }
+
+    /** Opens an album or playlist from the results; esc comes back to its row. */
+    const openCollection = (collection: SearchCollection) => {
+        setOpened(collection)
+        setSelected(PLAY_COLLECTION)
+    }
+
+    /** Plays an album or playlist, from the start or from one of its songs, then shows the card. */
+    const playCollection = (collection: SearchCollection, from?: SearchSong) => {
+        if (from) void nowPlaying.playNow(from, () => window.musicBar.playCollection(collection, from))
+        else {
+            window.musicBar.playCollection(collection).catch((error) => setNotice(errorMessage(error)))
+        }
+        reset()
+    }
+
+    // Queueing a whole album adds its songs one by one (Spotify), so presses
+    // while one is queueing are ignored.
+    const queueingCollection = useRef(false)
+    const queueCollection = async (collection: SearchCollection) => {
+        if (queueingCollection.current) return
+        queueingCollection.current = true
+        setNotice(`Queueing “${collection.title}”…`)
+        try {
+            await window.musicBar.queueCollection(collection)
+            setNotice(`“${collection.title}” will play next`)
+        } catch (error) {
+            setNotice(errorMessage(error))
+        } finally {
+            queueingCollection.current = false
+        }
+    }
+
+    /**
+     * Reaching a "More" row with the arrow keys loads the next page and moves
+     * on to its first new item, so going down just keeps going.
+     */
+    const loadMore = async (value: string, load: () => Promise<(SearchSong | SearchCollection)[]>) => {
+        const added = await load()
+        const first = added[0]
+        if (first) setSelected((current) => (current === value ? (isCollection(first) ? collectionValue(first) : songValue(first)) : current))
+    }
+    useEffect(() => {
+        if (selected === MORE_IN_COLLECTION && openedSongs) void loadMore(selected, openedSongs.loadMore)
+        const kind = SEARCH_KINDS.find((candidate) => moreValue(candidate) === selected)
+        if (kind && kind === showing && paged && !opened) void loadMore(selected, () => paged.loadMore(kind))
+        // Runs when the selection lands on a "More" row.
+    }, [selected])
+
+    // A list that just ran out takes its "More" row away: the selection
+    // moves to its last item rather than wherever cmdk would put it.
+    const moreLeft = `${openedSongs?.more ?? ''}|${paged ? SEARCH_KINDS.map((kind) => paged.more[kind]).join('|') : ''}`
+    useEffect(() => {
+        const last = (items: (SearchSong | SearchCollection)[]) => {
+            const item = items.at(-1)
+            if (item) setSelected(isCollection(item) ? collectionValue(item) : songValue(item))
+        }
+        if (selected === MORE_IN_COLLECTION && openedSongs && openedSongs.more === null) last(openedSongs.songs)
+        const kind = SEARCH_KINDS.find((candidate) => moreValue(candidate) === selected)
+        if (kind && paged && paged.more[kind] === null) last(paged[kind])
+    }, [moreLeft])
 
     useEffect(() => {
         if (!notice) return
@@ -170,10 +314,29 @@ export default function App() {
     }
 
     const handleKeyDown = (event: KeyboardEvent) => {
+        // ↓ on a "More" row waits for the page it's loading, rather than
+        // wrapping round to the top of the list.
+        const loadingHere =
+            (selected === MORE_IN_COLLECTION && openedSongs?.loadingMore) ||
+            SEARCH_KINDS.some((kind) => selected === moreValue(kind) && paged?.loading.has(kind))
+        if (event.key === 'ArrowDown' && loadingHere) {
+            event.preventDefault()
+            return
+        }
+        // ⌘↵ on an album or playlist plays it; ⇧↵ queues all of it.
+        if (event.key === 'Enter' && hasModifier(event) && selectedCollection) {
+            event.preventDefault()
+            playCollection(selectedCollection)
+            return
+        }
+        if (event.key === 'Enter' && event.shiftKey && selectedCollection) {
+            event.preventDefault()
+            void queueCollection(selectedCollection)
+            return
+        }
         // ⌘↵ on a song starts a radio from it, then returns to the card.
         if (event.key === 'Enter' && hasModifier(event) && selectedSong) {
             event.preventDefault()
-            if (selectedSong.service === 'spotify') return setNotice('Radio is only for YouTube Music')
             nowPlaying.startRadioFrom(selectedSong)
             reset()
             return
@@ -218,7 +381,13 @@ export default function App() {
         }
         if (event.key !== 'Escape') return
         event.preventDefault()
-        if (submitted !== null) {
+        if (opened) {
+            setOpened(null)
+            setSelected(collectionValue(opened))
+        } else if (showing) {
+            setShowing(null)
+            setSelected(showAllValue(showing))
+        } else if (submitted !== null) {
             setSubmitted(null)
             setSelected(searchValue(trimmed))
         } else if (query) reset()
@@ -325,8 +494,8 @@ export default function App() {
                 subtitle={
                     isAd
                         ? 'Not available during ads'
-                        : track && isSpotify(track.source)
-                          ? 'Only for YouTube Music'
+                        : track && !canStartRadio(track)
+                          ? 'Not available for this song'
                           : track
                             ? `A mix based on “${track.title}”`
                             : 'Nothing is playing'
@@ -399,8 +568,71 @@ export default function App() {
         </Command.Group>
     )
 
-    const liveResults = live.results?.status === 'ok' ? live.results : null
     const suggestions = (liveResults?.suggestions ?? []).filter((text) => text.toLowerCase() !== trimmed.toLowerCase())
+    const onSpotify = (full.results?.status === 'ok' ? full.results : liveResults)?.service === 'spotify'
+
+    const songRows = (songs: SearchSong[]) =>
+        songs.map((song) => <SongRow key={songValue(song)} song={song} onSelect={() => play(song)} />)
+    const collectionRows = (collections: SearchCollection[]) =>
+        collections.map((collection) => (
+            <CollectionRow key={collectionValue(collection)} collection={collection} onSelect={() => openCollection(collection)} />
+        ))
+    /**
+     * A kind of result in the full search. In the summary, its first few and
+     * a "Show all" row (↵); shown on its own, all of it, loading more as the
+     * user goes down.
+     */
+    const pagedGroup = (kind: SearchKind, heading: string, rows: ReactNode[]) =>
+        paged &&
+        rows.length > 0 &&
+        (showing === null || showing === kind) && (
+            <Command.Group heading={heading}>
+                {rows}
+                {(paged.more[kind] !== null || (loaded && loaded[kind].length > rows.length)) &&
+                    (showing === kind ? (
+                        <MoreRow
+                            value={moreValue(kind)}
+                            label={`More ${kind}`}
+                            loading={paged.loading.has(kind)}
+                            onLoad={() => void loadMore(moreValue(kind), () => paged.loadMore(kind))}
+                        />
+                    ) : (
+                        <CommandRow
+                            value={showAllValue(kind)}
+                            icon={<ChevronRight strokeWidth={2.25} />}
+                            title={`Show all ${kind}`}
+                            subtitle=""
+                            onSelect={() => showAll(kind)}
+                        />
+                    ))}
+            </Command.Group>
+        )
+
+    const collectionView = opened && openedSongs && (
+        <Command.Group heading={`${opened.kind === 'album' ? 'Album' : 'Playlist'} · ${opened.title}`}>
+            <CommandRow
+                value={PLAY_COLLECTION}
+                icon={<Play fill="currentColor" strokeWidth={0} />}
+                title={`Play ${opened.kind === 'album' ? 'Album' : 'Playlist'}`}
+                subtitle={[opened.title, opened.subtitle].filter(Boolean).join(' · ')}
+                onSelect={() => playCollection(opened)}
+            />
+            {openedSongs.status === 'loading' && <ListNote>Loading songs…</ListNote>}
+            {openedSongs.message && <ListNote>{openedSongs.message}</ListNote>}
+            {openedSongs.songs.map((song) => (
+                // ↵ plays from this song on, in the album or playlist.
+                <SongRow key={songValue(song)} song={song} onSelect={() => playCollection(opened, song)} />
+            ))}
+            {openedSongs.more !== null && (
+                <MoreRow
+                    value={MORE_IN_COLLECTION}
+                    label="More songs"
+                    loading={openedSongs.loadingMore}
+                    onLoad={() => void openedSongs.loadMore()}
+                />
+            )}
+        </Command.Group>
+    )
 
     return (
         <Command
@@ -450,7 +682,9 @@ export default function App() {
                 {!trimmed && browserRows}
                 {!trimmed && updateRow}
 
-                {trimmed && submitted === null && (
+                {trimmed && collectionView}
+
+                {trimmed && submitted === null && !opened && (
                     <>
                         {tabUnloaded ? (
                             loadAndSearchRow(trimmed)
@@ -489,30 +723,36 @@ export default function App() {
                         )}
                         {live.results?.status === 'error' && <ListNote>{live.results.message}</ListNote>}
                         {liveResults && liveResults.songs.length > 0 && (
-                            <Command.Group heading={liveResults.service === 'spotify' ? 'Songs on Spotify' : 'Songs'}>
-                                {liveResults.songs.map((song) => (
-                                    <SongRow key={songValue(song)} song={song} onSelect={() => play(song)} />
-                                ))}
+                            <Command.Group heading={onSpotify ? 'Songs on Spotify' : 'Songs'}>
+                                {songRows(liveResults.songs)}
+                            </Command.Group>
+                        )}
+                        {liveResults && liveResults.albums.length + liveResults.playlists.length > 0 && (
+                            <Command.Group heading="Albums and playlists">
+                                {collectionRows([...liveResults.albums, ...liveResults.playlists])}
                             </Command.Group>
                         )}
                     </>
                 )}
 
                 {submitted !== null && full.results?.status !== 'ok' && tabUnloaded && loadAndSearchRow(submitted)}
-                {submitted !== null && !(full.results?.status !== 'ok' && tabUnloaded) && (
-                    <Command.Group heading={`Songs for “${submitted}”`}>
-                        {(full.results === null || (full.loading && full.results.status === 'error')) && (
-                            <ListNote>Searching…</ListNote>
+                {submitted !== null && !opened && !(full.results?.status !== 'ok' && tabUnloaded) && (
+                    <>
+                        {(full.results === null ||
+                            full.results.status === 'error' ||
+                            (paged && paged.songs.length + paged.albums.length + paged.playlists.length === 0)) && (
+                            <Command.Group heading={`Results for “${submitted}”`}>
+                                {(full.results === null || (full.loading && full.results.status === 'error')) && (
+                                    <ListNote>Searching…</ListNote>
+                                )}
+                                {full.results?.status === 'error' && !full.loading && <ListNote>{full.results.message}</ListNote>}
+                                {full.results?.status === 'ok' && <ListNote>Nothing found</ListNote>}
+                            </Command.Group>
                         )}
-                        {full.results?.status === 'error' && !full.loading && <ListNote>{full.results.message}</ListNote>}
-                        {full.results?.status === 'ok' && full.results.songs.length === 0 && (
-                            <ListNote>No songs found</ListNote>
-                        )}
-                        {full.results?.status === 'ok' &&
-                            full.results.songs.map((song) => (
-                                <SongRow key={songValue(song)} song={song} onSelect={() => play(song)} />
-                            ))}
-                    </Command.Group>
+                        {paged && pagedGroup('songs', `Songs for “${submitted}”${onSpotify ? ' on Spotify' : ''}`, songRows(paged.songs))}
+                        {paged && pagedGroup('albums', 'Albums', collectionRows(paged.albums))}
+                        {paged && pagedGroup('playlists', 'Playlists', collectionRows(paged.playlists))}
+                    </>
                 )}
             </Command.List>
 
@@ -543,16 +783,22 @@ export default function App() {
                     )}
                 </span>
                 <span className="flex shrink-0 items-center gap-4">
-                    {selectedSong ? (
+                    {selectedCollection ? (
+                        <>
+                            {selected !== PLAY_COLLECTION && <Hint keys="↵" label="Open" />}
+                            <Hint keys={selected === PLAY_COLLECTION ? '↵' : keys('⌘↵')} label="Play" />
+                            <Hint keys={keys('⇧↵')} label="Play next" />
+                        </>
+                    ) : selectedSong ? (
                         <>
                             <Hint keys="↵" label="Play" />
                             <Hint keys={keys('⇧↵')} label="Play next" />
-                            {selectedSong.service !== 'spotify' && <Hint keys={keys('⌘↵')} label="Radio" />}
+                            <Hint keys={keys('⌘↵')} label="Radio" />
                         </>
                     ) : (
                         <Hint keys="↵" label={selected.startsWith('search:') ? 'Search' : 'Select'} />
                     )}
-                    <Hint keys="esc" label={submitted !== null ? 'Back' : query ? 'Clear' : 'Close'} />
+                    <Hint keys="esc" label={opened || showing || submitted !== null ? 'Back' : query ? 'Clear' : 'Close'} />
                     <SettingsButton />
                 </span>
             </footer>

@@ -26,6 +26,10 @@ export interface Settings {
         refreshToken: string
         encrypted: boolean
         displayName: string | null
+        /** The Spotify user's id: their own playlists are the ones Spotify lists songs for. */
+        userId?: string
+        /** The permissions the sign-in granted; missing before Music Bar kept track. */
+        scopes?: string[]
     } | null
 }
 

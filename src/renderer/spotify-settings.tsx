@@ -133,11 +133,12 @@ function SpotifyAccount({ info, refresh }: { info: SpotifyInfo; refresh: () => P
     const [connecting, setConnecting] = useState(false)
     const [problem, setProblem] = useState<string | null>(null)
 
-    const connect = async () => {
+    // Reconnecting signs in again with the same app, to grant what's new.
+    const connect = async (id = clientId) => {
         setConnecting(true)
         setProblem(null)
         try {
-            await window.musicBar.connectSpotify(clientId)
+            await window.musicBar.connectSpotify(id)
         } catch (error) {
             setProblem(errorMessage(error))
         } finally {
@@ -155,15 +156,27 @@ function SpotifyAccount({ info, refresh }: { info: SpotifyInfo; refresh: () => P
         <section className="mt-3 flex flex-col gap-3 rounded-xl bg-elevated p-4">
             <div className="flex items-center gap-3">
                 <div className="flex flex-1 flex-col gap-1">
-                    <span className="text-[15px] font-bold">Search and queue</span>
+                    <span className="text-[15px] font-bold">Your Spotify account</span>
                     <span className="text-[13px] font-medium text-subdued">
                         {info.account.connectedAs
                             ? `Connected as ${info.account.connectedAs}.`
-                            : 'Connect your Spotify account to search Spotify and queue songs from Music Bar.'}
+                            : 'Connect your Spotify account to search Spotify, open albums and playlists, queue and like songs, and play without bringing the Spotify window up.'}
                     </span>
                 </div>
+                {info.account.connectedAs && info.account.needsReconnect && info.account.clientId && (
+                    <PrimaryButton disabled={connecting} onClick={() => void connect(info.account.clientId!)}>
+                        {connecting ? 'Waiting for Spotify…' : 'Reconnect'}
+                    </PrimaryButton>
+                )}
                 {info.account.connectedAs && <SmallButton onClick={() => void disconnect()}>Disconnect</SmallButton>}
             </div>
+            {info.account.connectedAs && info.account.needsReconnect && (
+                <p className="text-[13px] font-medium text-white">
+                    Reconnect to let Music Bar like songs and list your own playlists’ songs. Spotify asks you to allow
+                    it, in your browser.
+                </p>
+            )}
+            {info.account.connectedAs && problem && <p className="text-[13px] font-medium text-white">{problem}</p>}
             {!info.account.connectedAs && (
                 <ol className="flex flex-col gap-3 text-[13px] leading-snug font-medium text-subdued">
                     <StepItem number={1}>
@@ -196,7 +209,8 @@ function SpotifyAccount({ info, refresh }: { info: SpotifyInfo; refresh: () => P
                 </ol>
             )}
             <p className="text-xs font-medium text-faint">
-                Playing a song needs no account. Adding to the queue needs Spotify Premium.
+                Playing needs no account, but without one the Spotify window comes up when a song starts. Playing through
+                your account and adding to the queue need Spotify Premium.
             </p>
         </section>
     )

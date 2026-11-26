@@ -258,6 +258,7 @@ const SHORTCUT_GROUPS: { title: string; shortcuts: { label: string; keys: string
             { label: 'Loop', keys: ['⌘', 'O'] },
             { label: 'Start radio', keys: ['⌘', 'R'] },
             { label: 'Go to the playing tab', keys: ['⌘', '⇧', 'O'] },
+            { label: 'Like the playing song', keys: ['⌘', '⇧', 'L'] },
         ],
     },
     {
@@ -266,6 +267,9 @@ const SHORTCUT_GROUPS: { title: string; shortcuts: { label: string; keys: string
             { label: 'Play', keys: ['↵'] },
             { label: 'Play next', keys: ['⇧', '↵'] },
             { label: 'Start radio from song', keys: ['⌘', '↵'] },
+            { label: 'Open an album or playlist', keys: ['↵'] },
+            { label: 'Play an album or playlist', keys: ['⌘', '↵'] },
+            { label: 'Queue an album or playlist next', keys: ['⇧', '↵'] },
         ],
     },
     {

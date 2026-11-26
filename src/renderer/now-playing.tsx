@@ -63,8 +63,8 @@ export const BROWSER_NAMES: Record<BrowserName, string> = {
 /** What a track plays in: the browser's short name, or Spotify. */
 export const playerName = (source: TrackSource) => (isSpotify(source) ? 'Spotify' : BROWSER_NAMES[source.browser])
 
-/** Radio is YouTube Music's "Start mix"; Spotify has no way in for it. */
-export const canStartRadio = (track: Track | null) => !!track && !track.isAd && !isSpotify(track.source)
+/** Radio: YouTube Music's "Start mix", or Spotify's song radio (which needs the track's id). */
+export const canStartRadio = (track: Track | null) => !!track && !track.isAd && (!isSpotify(track.source) || !!track.trackId)
 
 /** Looping one song: Spotify's AppleScript can't, so not for Spotify on macOS. */
 export const canLoop = (track: Track | null) => !!track && !track.isAd && !(isMac && isSpotify(track.source))
@@ -75,8 +75,9 @@ export const errorMessage = (error: unknown) =>
 
 /** Polls the current YouTube Music track while the launcher is visible. */
 /** What the footer says once ⌘⇧L is done. */
-function likeMessage(title: string, { status, openedIn }: LikeResult): string {
+function likeMessage(title: string, { status, openedIn }: LikeResult, source: TrackSource): string {
     const browser = openedIn && BROWSER_NAMES[openedIn]
+    if (status === 'signedOut' && isSpotify(source)) return 'Connect your Spotify account in Settings → Spotify to like songs'
     if (status === 'signedOut') return `Sign in to YouTube Music${browser ? ` in ${browser}` : ''} to like songs`
     if (status === 'alreadyLiked') return browser ? `“${title}” is already liked, in a ${browser} tab` : `“${title}” is already liked`
     return browser ? `Liked “${title}” in a ${browser} tab` : `Liked “${title}”`
@@ -358,7 +359,8 @@ export function useNowPlaying({ notify }: { notify: (message: string) => void })
         )
     }
 
-    const playNow = (song: SearchSong) => startSong(song, () => window.musicBar.playNow(song))
+    /** Plays a song now; `run` plays it some other way (from within its album, say). */
+    const playNow = (song: SearchSong, run = () => window.musicBar.playNow(song)) => startSong(song, run)
 
     // Both radio actions rebuild the queue, so they share one debounce key:
     // the last radio request in a burst is the one that runs.
@@ -442,10 +444,11 @@ export function useNowPlaying({ notify }: { notify: (message: string) => void })
         liking.current = true
         notify(`Liking “${current.title}”…`)
         try {
-            notify(likeMessage(current.title, await window.musicBar.like(current.source)))
+            notify(likeMessage(current.title, await window.musicBar.like(current.source), current.source))
         } catch (error) {
             console.error('[music-bar] like failed', error)
-            notify(`Couldn't like “${current.title}”`)
+            // Spotify's reasons are worth reading (reconnect to allow it, say).
+            notify(isSpotify(current.source) ? errorMessage(error) : `Couldn't like “${current.title}”`)
         } finally {
             liking.current = false
         }

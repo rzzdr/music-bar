@@ -25,6 +25,14 @@ export const IPC = {
     searchSuggest: 'search:suggest',
     /** renderer → main (invoke): the full search, as on /search?q=. */
     searchRun: 'search:run',
+    /** renderer → main (invoke): more of one kind of search result. */
+    searchMore: 'search:more',
+    /** renderer → main (invoke): a page of an album's or playlist's songs. */
+    collectionSongs: 'collection:songs',
+    /** renderer → main (invoke): play an album or playlist, optionally from one of its songs. */
+    collectionPlay: 'collection:play',
+    /** renderer → main (invoke): queue a whole album or playlist after the current song. */
+    collectionQueue: 'collection:queue',
     /** renderer → main (invoke): play a song now, in the followed tab or in Spotify. */
     playNow: 'player:play-now',
     /** renderer → main (invoke): queue a song right after the current one. */
@@ -142,6 +150,8 @@ export interface Track {
     isAsleep: boolean
     /** Seconds into the song when it was read. */
     position: number
+    /** Spotify: the track's id, for liking it and starting its radio. */
+    trackId?: string
     /** Song length in seconds; null until the media has loaded. */
     duration: number | null
     /** When position was read (ms since epoch), so the UI can advance it between reads. */
@@ -233,6 +243,11 @@ export interface SpotifyInfo {
         connectedAs: string | null
         /** The address to add as a Redirect URI in the Spotify app's settings. */
         redirectUri: string
+        /**
+         * Connected before Music Bar asked for some permission it needs now
+         * (liking songs, your playlists); signing in again grants it.
+         */
+        needsReconnect: boolean
     }
     /** Looping one song: not on macOS, where Spotify's AppleScript can't. */
     canLoop: boolean
@@ -248,14 +263,65 @@ export interface SearchSong {
     thumbnailUrl: string | null
 }
 
+/** An album or playlist from search, to play, queue or open. */
+export interface SearchCollection {
+    service: Service
+    kind: 'album' | 'playlist'
+    /**
+     * What opens it: YouTube Music's browse id (MPREb_… for an album,
+     * VL… for a playlist), or Spotify's album or playlist id.
+     */
+    id: string
+    /** YouTube Music: the playlist id that plays it (OLAK5uy_…, PL…, RD…). */
+    playlistId?: string
+    title: string
+    /** Its artist or owner, and what else the service says about it. */
+    subtitle: string
+    thumbnailUrl: string | null
+    /** Spotify: the owner's user id, as Spotify lists only your own playlists' songs. */
+    ownerId?: string
+}
+
+/** What search results can load more of, as the user reaches the end of them. */
+export type SearchKind = 'songs' | 'albums' | 'playlists'
+
+/**
+ * Where to continue a list from (a service's page token or offset); null
+ * when there's no more. An empty string starts the list over, as a full
+ * list of that kind (the first results were a mix).
+ */
+export type Cursor = string | null
+
 export type SearchResults =
-    | { status: 'ok'; service: Service; suggestions: string[]; songs: SearchSong[] }
+    | {
+          status: 'ok'
+          service: Service
+          suggestions: string[]
+          songs: SearchSong[]
+          albums: SearchCollection[]
+          playlists: SearchCollection[]
+          more: Record<SearchKind, Cursor>
+      }
     | { status: 'error'; message: string }
+
+/** More of one kind of search result. */
+export type SearchPage =
+    | { status: 'ok'; items: (SearchSong | SearchCollection)[]; more: Cursor }
+    | { status: 'error'; message: string }
+
+/** An album's or playlist's songs, a page at a time. */
+export type CollectionPage =
+    | { status: 'ok'; songs: SearchSong[]; more: Cursor }
+    /** The service won't list them (Spotify: someone else's playlist); it can still be played. */
+    | { status: 'unavailable'; message: string }
+    | { status: 'error'; message: string }
+
+export const isCollection = (item: SearchSong | SearchCollection): item is SearchCollection => 'kind' in item && (item.kind === 'album' || item.kind === 'playlist')
 
 export type PlayerControl = 'previous' | 'next'
 
 export interface LikeResult {
-    /** signedOut: the browser has no YouTube Music account to like with. */
+    /** signedOut: the browser has no YouTube Music account to like with (Spotify: none connected). */
     status: 'liked' | 'alreadyLiked' | 'signedOut'
     /**
      * Set when the song was playing in a private window: it opened (paused)
@@ -285,6 +351,14 @@ export interface MusicBarApi {
     openYouTubeMusic(browser: BrowserName): Promise<void>
     suggest(query: string): Promise<SearchResults>
     search(query: string): Promise<SearchResults>
+    /** More of one kind of result for a search, from where the last page ended. */
+    searchMore(service: Service, query: string, kind: SearchKind, cursor: string): Promise<SearchPage>
+    /** An album's or playlist's songs; cursor null for the first page. */
+    collectionSongs(collection: SearchCollection, cursor: Cursor): Promise<CollectionPage>
+    /** Plays an album or playlist, from its start or from one of its songs. */
+    playCollection(collection: SearchCollection, from?: SearchSong): Promise<void>
+    /** Queues a whole album or playlist after the current song. */
+    queueCollection(collection: SearchCollection): Promise<void>
     playNow(song: SearchSong): Promise<void>
     playNext(song: SearchSong): Promise<void>
     startRadio(source: TrackSource): Promise<void>

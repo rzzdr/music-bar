@@ -1,5 +1,5 @@
 import { randomUUID } from 'crypto'
-import type { BrowserName, BrowserSetupState, LikeResult, NowPlaying, PlayerControl, TabTrack, TabSource } from '../shared/ipc'
+import type { BrowserName, BrowserSetupState, LikeResult, NowPlaying, PlayerControl, SearchCollection, TabTrack, TabSource } from '../shared/ipc'
 import { getSettings } from './settings'
 import { describe, logger } from './log'
 import { linuxTransport } from './linux-transport'
@@ -712,6 +712,70 @@ export async function playNext(videoId: string): Promise<void> {
                 serviceEndpoint: {
                     queueAddEndpoint: {
                         queueTarget: { videoId: '${videoId}', onEmptyQueue: { watchEndpoint: { videoId: '${videoId}' } } },
+                        queueInsertPosition: 'INSERT_AFTER_CURRENT_VIDEO',
+                    },
+                },
+            };
+            item.hidden = true;
+            document.querySelector('ytmusic-app').appendChild(item);
+            item.onTap(new CustomEvent('tap'));
+            setTimeout(() => item.remove(), 1000);
+        `),
+    )
+}
+
+const PLAYLIST_ID = /^[\w-]{2,}$/
+
+/**
+ * The playlist id that plays an album or playlist from search, checked: it
+ * comes from the renderer and goes into a script.
+ */
+function playableId(collection: SearchCollection): string {
+    const id = collection?.playlistId
+    if (collection?.service !== 'youtube-music' || !id || !PLAYLIST_ID.test(id)) throw new Error("This can't be played")
+    return id
+}
+
+/**
+ * Plays an album or playlist in the followed tab, from the start or from
+ * one of its songs, the way clicking it on its page does: the same
+ * navigation event play now uses, with the playlist.
+ */
+export async function playCollection(collection: SearchCollection, fromVideoId?: string | null): Promise<void> {
+    const playlistId = playableId(collection)
+    if (fromVideoId && !VIDEO_ID.test(fromVideoId)) throw new Error('Invalid video id')
+    const tab = await defaultTab()
+    if (!tab) throw new Error(transport.openHint)
+    const endpoint = fromVideoId ? { watchEndpoint: { videoId: fromVideoId, playlistId } } : { watchPlaylistEndpoint: { playlistId } }
+    await runInTab(
+        tab,
+        `document.querySelector('ytmusic-app').dispatchEvent(new CustomEvent('yt-navigate', {
+            bubbles: true,
+            composed: true,
+            detail: { endpoint: ${JSON.stringify(endpoint)} },
+        }))`,
+        { wake: true },
+    )
+}
+
+/**
+ * Queues a whole album or playlist after the current song, as its menu's
+ * "Play next" does (see playNext); on an empty queue it plays.
+ */
+export async function queueCollection(collection: SearchCollection): Promise<void> {
+    const playlistId = playableId(collection)
+    const tab = await defaultTab()
+    if (!tab) throw new Error(transport.openHint)
+    await runInTab(
+        tab,
+        inPageWorld(`
+            const item = document.createElement('ytmusic-menu-service-item-renderer');
+            item.data = {
+                text: { runs: [{ text: 'Play next' }] },
+                icon: { iconType: 'QUEUE_PLAY_NEXT' },
+                serviceEndpoint: {
+                    queueAddEndpoint: {
+                        queueTarget: { playlistId: '${playlistId}', onEmptyQueue: { watchEndpoint: { playlistId: '${playlistId}' } } },
                         queueInsertPosition: 'INSERT_AFTER_CURRENT_VIDEO',
                     },
                 },

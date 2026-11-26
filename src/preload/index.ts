@@ -1,11 +1,26 @@
 import { contextBridge, ipcRenderer } from 'electron'
-import { IPC, type MusicBarApi, type SettingsSection } from '../shared/ipc'
+import { IPC, type MusicBarApi, type SearchCollection, type SettingsSection } from '../shared/ipc'
 
 function subscribe(channel: string, listener: () => void): () => void {
     const handler = () => listener()
     ipcRenderer.on(channel, handler)
     return () => ipcRenderer.removeListener(channel, handler)
 }
+
+/**
+ * What main needs to play or queue an album or playlist: its ids. Actions
+ * are logged with their arguments, and titles would say what was searched.
+ */
+const idsOnly = ({ service, kind, id, playlistId, ownerId }: SearchCollection): SearchCollection => ({
+    service,
+    kind,
+    id,
+    playlistId,
+    ownerId,
+    title: '',
+    subtitle: '',
+    thumbnailUrl: null,
+})
 
 const api: MusicBarApi = {
     // Only macOS and Linux are built.
@@ -25,6 +40,10 @@ const api: MusicBarApi = {
     fetchArtwork: (url) => ipcRenderer.invoke(IPC.artworkFetch, url),
     suggest: (query) => ipcRenderer.invoke(IPC.searchSuggest, query),
     search: (query) => ipcRenderer.invoke(IPC.searchRun, query),
+    searchMore: (service, query, kind, cursor) => ipcRenderer.invoke(IPC.searchMore, service, query, kind, cursor),
+    collectionSongs: (collection, cursor) => ipcRenderer.invoke(IPC.collectionSongs, collection, cursor),
+    playCollection: (collection, from) => ipcRenderer.invoke(IPC.collectionPlay, idsOnly(collection), from?.id ?? null),
+    queueCollection: (collection) => ipcRenderer.invoke(IPC.collectionQueue, idsOnly(collection)),
     playNow: (song) => ipcRenderer.invoke(IPC.playNow, song.service, song.id),
     playNext: (song) => ipcRenderer.invoke(IPC.playNext, song.service, song.id),
     startRadio: (source) => ipcRenderer.invoke(IPC.startRadio, source),

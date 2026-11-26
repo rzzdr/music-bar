@@ -1,5 +1,17 @@
 import { app, globalShortcut, ipcMain, Menu, nativeImage, nativeTheme, shell, Tray, type NativeImage } from 'electron'
-import { IPC, type BrowserName, type PlayerControl, type Service, type SettingsSection, type TabSource, type TrackSource } from '../shared/ipc'
+import {
+    IPC,
+    isSpotify,
+    type BrowserName,
+    type Cursor,
+    type PlayerControl,
+    type SearchCollection,
+    type SearchKind,
+    type Service,
+    type SettingsSection,
+    type TabSource,
+    type TrackSource,
+} from '../shared/ipc'
 import {
     createLauncherWindow,
     focusLauncher,
@@ -262,9 +274,9 @@ app.whenReady().then(() => {
     handleAction(IPC.openYouTubeMusic, (browser: BrowserName) =>
         throughNewTab((returnFocus) => youtubeMusic.openYouTubeMusic(browser, returnFocus)),
     )
-    // A song in a private window is liked from a new normal tab.
-    handleAction(IPC.nowPlayingLike, (source: TabSource) =>
-        throughNewTab((returnFocus) => youtubeMusic.likeNowPlaying(source, returnFocus)),
+    // A YouTube Music song in a private window is liked from a new normal tab.
+    handleAction(IPC.nowPlayingLike, (source: TrackSource) =>
+        isSpotify(source) ? players.like(source) : throughNewTab((returnFocus) => players.like(source, returnFocus)),
     )
     ipcMain.on(IPC.setupShow, (_event, section?: SettingsSection) => openSettings(section))
     ipcMain.handle(IPC.loginItemGet, () => ({ enabled: isOpenAtLogin(), available: canOpenAtLogin() }))
@@ -305,6 +317,17 @@ app.whenReady().then(() => {
     ipcMain.handle(IPC.artworkFetch, (_event, url: string) => fetchArtwork(url))
     ipcMain.handle(IPC.searchSuggest, (_event, query: string) => players.suggest(query))
     ipcMain.handle(IPC.searchRun, (_event, query: string) => players.search(query))
+    // Reads, logged only when they fail (the query stays out of the log).
+    ipcMain.handle(IPC.searchMore, (_event, service: Service, query: string, kind: SearchKind, cursor: string) =>
+        players.searchMore(service, query, kind, cursor),
+    )
+    ipcMain.handle(IPC.collectionSongs, (_event, collection: SearchCollection, cursor: Cursor) =>
+        players.collectionSongs(collection, cursor),
+    )
+    handleAction(IPC.collectionPlay, (collection: SearchCollection, fromId: string | null) =>
+        players.playCollection(collection, fromId),
+    )
+    handleAction(IPC.collectionQueue, (collection: SearchCollection) => players.queueCollection(collection))
     handleAction(IPC.playNow, (service: Service, id: string) => players.playNow(service, id))
     handleAction(IPC.playNext, (service: Service, id: string) => players.playNext(service, id))
     handleAction(IPC.showTab, (source: TrackSource) => players.showTab(source))

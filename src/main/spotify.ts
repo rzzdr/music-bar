@@ -45,7 +45,8 @@ interface Platform {
     control(action: PlayerControl): Promise<void>
     /** Null where looping one song can't be done. */
     setRepeat: ((mode: RepeatMode) => Promise<void>) | null
-    playTrack(id: string): Promise<void>
+    /** Asks the app to play a spotify: URI (a track, album, playlist or radio). */
+    openUri(uri: string): Promise<void>
     show(): Promise<void>
 }
 
@@ -130,6 +131,7 @@ const linux: Platform = {
                 readAt: Date.now(),
                 // Free accounts' ads come as tracks of their own.
                 isAd: /\/ad\/|^spotify:ad:/.test(trackId),
+                trackId: trackId.match(/\/track\/([0-9A-Za-z]{22})$/)?.[1],
                 playBlocked: false,
                 source: SOURCE,
             },
@@ -146,7 +148,9 @@ const linux: Platform = {
         await busctl('set-property', BUS_NAME, OBJECT_PATH, PLAYER, 'LoopStatus', 's', TO_LOOP_STATUS[mode])
     },
 
-    playTrack: (id) => callPlayer('OpenUri', 's', `spotify:track:${id}`).then(() => {}),
+    // Brings the Spotify window up for a track, album or playlist (not for
+    // a radio); spotify-account.ts's play avoids that when it can.
+    openUri: (uri) => callPlayer('OpenUri', 's', uri).then(() => {}),
 
     show: () => busctl('call', BUS_NAME, OBJECT_PATH, 'org.mpris.MediaPlayer2', 'Raise').then(() => {}),
 }
@@ -210,6 +214,7 @@ end tell`)
                 duration: Number(duration) ? Number(duration) / 1000 : null,
                 readAt: Date.now(),
                 isAd: id.startsWith('spotify:ad:'),
+                trackId: id.match(/^spotify:track:([0-9A-Za-z]{22})$/)?.[1],
                 playBlocked: false,
                 source: SOURCE,
             },
@@ -219,7 +224,7 @@ end tell`)
     setPlaying: (playing) => tellSpotify(playing ? 'play' : 'pause'),
     control: (action) => tellSpotify(action === 'next' ? 'next track' : 'previous track'),
     setRepeat: null,
-    playTrack: (id) => launchAndTellSpotify(`play track "spotify:track:${id}"`),
+    openUri: (uri) => launchAndTellSpotify(`play track "${uri}"`),
     show: () => tellSpotify('activate'),
 }
 
@@ -286,10 +291,23 @@ export function setLoop(enabled: boolean): Promise<void> {
     })
 }
 
-/** Plays a track right away (the app's own "play", no account needed). */
-export function playTrack(id: string): Promise<void> {
-    if (!SPOTIFY_TRACK_ID.test(id)) throw new Error('Invalid Spotify track id')
-    return enqueue(() => platform.playTrack(id))
+// Only these reach the app: its ids are 22 letters and digits.
+const SPOTIFY_URI = /^spotify:(track|album|playlist|station:track):[0-9A-Za-z]{22}$/
+
+/** Plays a track, album or playlist through the app itself (no account needed). */
+export function openUri(uri: string): Promise<void> {
+    if (!SPOTIFY_URI.test(uri)) throw new Error('Invalid Spotify address')
+    return enqueue(() => platform.openUri(uri))
+}
+
+/**
+ * Starts a track's radio, as its menu's "Go to song radio" does: Spotify's
+ * station for it, which the app plays like any other URI. (The Web API has
+ * neither radios nor recommendations for apps like Music Bar's.)
+ */
+export function startRadio(trackId: string): Promise<void> {
+    if (!SPOTIFY_TRACK_ID.test(trackId)) throw new Error('Invalid Spotify track id')
+    return openUri(`spotify:station:track:${trackId}`)
 }
 
 /** Brings the Spotify window to the front. */
