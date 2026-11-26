@@ -43,9 +43,14 @@ Press **⌘⇧Space** to open Music Bar. Type to search.
 | ⌘H / ⌘L | Previous / next |
 | ⌘O | Loop |
 | ⌘R | Start a radio from the song that's playing |
-| ↵ | Play the search result |
-| ⇧↵ | Play it next |
-| ⌘↵ | Start a radio from it |
+| ⌘⇧L | Like the song that's playing |
+| ↵ | Play the search result, or open an album or playlist |
+| ⇧↵ | Play it next (a whole album or playlist, too) |
+| ⌘↵ | Start a radio from a song, or play an album or playlist |
+
+Press ↵ to run the full search: the first songs, albums and playlists,
+each with **Show all**, which keeps loading more as you go down. An opened
+album or playlist lists its songs; ↵ plays from one, ⇧↵ queues it.
 | ⌘, | Settings |
 | esc | Back, clear, or close |
 
@@ -63,17 +68,18 @@ once, and it works from then on.
 
 Turn on Spotify in setup, or later in **Settings → Spotify**, and Music Bar
 controls the Spotify app as well: what's playing, play and pause, previous
-and next, and looping a song (not on the Mac, where Spotify's AppleScript
-can't loop one song). The card shows whichever is playing, YouTube Music
-or Spotify; searches go to the one you last played.
+and next, looping a song (not on the Mac, where Spotify's AppleScript can't
+loop one song) and song radio (⌘R). The card shows whichever is playing,
+YouTube Music or Spotify; searches go to the one you last played.
 
 On the Mac, macOS asks once whether Music Bar may control Spotify. On Linux
 it uses MPRIS, the interface Spotify offers for media keys, and asks for
 nothing.
 
-Searching Spotify and queueing songs (⇧↵) need your Spotify account, through
-Spotify's Web API. Music Bar has no servers, so you make your own app for
-it, which takes a minute:
+Connect your Spotify account for the rest, through Spotify's Web API:
+searching Spotify (songs, albums and playlists), queueing (⇧↵), liking
+songs (⌘⇧L), and playing without bringing the Spotify window up. Music Bar
+has no servers, so you make your own app for it, which takes a minute:
 
 1. In the [Spotify developer dashboard](https://developer.spotify.com/dashboard),
    create an app. Any name works. Tick **Web API**, and add the Redirect
@@ -81,8 +87,14 @@ it, which takes a minute:
 2. In **Settings → Spotify**, paste the app's **Client ID** and click
    **Connect**. Spotify asks you to sign in, in your browser.
 
-Playing a song from search needs no Premium; Spotify only lets Premium
-accounts add to the queue. Radio (⌘R, ⌘↵) is YouTube Music's only.
+Connected before liking and playlists came along? Settings → Spotify offers
+**Reconnect**, so Spotify can ask you to allow them.
+
+Spotify limits apps like this one: it lists songs only in your own
+playlists (anyone else's can still be played whole), and search returns
+at most 10 results a page. Playing through your account and queueing need
+Premium; without them, Music Bar asks the Spotify app to play, which brings
+its window up.
 
 ## Linux
 

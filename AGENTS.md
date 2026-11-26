@@ -95,16 +95,40 @@ macOS, and a browser extension on Linux (see Linux below).
   Read only once the user turns Spotify on (`settings.spotify`), so no one
   gets a macOS permission prompt they didn't ask for. Play/pause and loop
   *set* states, as the debouncing rules below require. macOS can't loop
-  one song (its dictionary only has `repeating`). No radio for Spotify.
-- `src/main/spotify-account.ts` — Spotify's Web API, for search and the
-  queue: the user's own app's Client ID, OAuth with PKCE (no secret) and a
-  one-off server on `127.0.0.1:43117` for the redirect, the refresh token
-  encrypted with `safeStorage`. Keep tokens and the Client ID out of the log.
+  one song (its dictionary only has `repeating`). Song radio is the app
+  playing `spotify:station:track:<id>` (`openUri`); the Web API has neither
+  stations nor recommendations for apps like Music Bar's. Asking the app
+  to play a track, album or playlist brings its window up (a radio
+  doesn't), so playing goes through the Web API when there's an account
+  (`spotifyPlay` in `players.ts`) and only falls back to the app.
+- `src/main/spotify-account.ts` — Spotify's Web API: search, albums and
+  playlists, the queue, liking (`/me/library`), and playing on the local
+  device. The user's own app's Client ID, OAuth with PKCE (no secret) and
+  a one-off server on `127.0.0.1:43117` for the redirect, the refresh
+  token encrypted with `safeStorage`, the granted scopes kept so Settings
+  can ask to reconnect for new ones (`needsReconnect`). Keep tokens and
+  the Client ID out of the log. Personal apps run in Spotify's development
+  mode (February 2026 limits): search pages hold at most 10, and its
+  `next`/`total` can't be trusted (a full page means there may be more);
+  playlists list songs only for their owner; no recommendations.
 - `src/main/youtube-music-search.ts` — search via YouTube Music's internal
-  InnerTube API (`music/get_search_suggestions`, `search`), called from inside
-  a YT Music tab so requests carry the user's session. Songs and videos are
-  told apart from albums/playlists/profiles by `videoId` and
-  `musicVideoType`, never by the localized "Song"/"Album" labels.
+  InnerTube API (`music/get_search_suggestions`, `search`, `browse`), called
+  from inside a YT Music tab so requests carry the user's session. Songs,
+  albums and playlists are told apart by `videoId`, `musicVideoType` and
+  the browse endpoint's `pageType`, never by the localized "Song"/"Album"
+  labels. More of a kind comes from a filtered search (the chips' params,
+  `FILTERS`) and its continuation tokens; an album's or playlist's songs
+  from `browse` and the continuation item at the end of each page
+  (`listPage` finds both wherever the page nests them).
+- Search in the launcher (`App.tsx`, `search.tsx`): ↵ runs the full
+  search, a summary of the first songs, albums and playlists, each with a
+  "Show all" row. Shown on its own, a kind loads its next page when the
+  user reaches its end (arrow keys onto the "More" row, or scrolling to
+  it), never before; the summary never loads more by itself, so the arrow
+  keys can get past the songs. Albums and playlists open in place
+  (`useCollection`), with the same paging; esc goes back a level. Play
+  and queue send only ids to main (`idsOnly` in the preload): actions are
+  logged with their arguments, and titles would say what was searched.
 - `src/main/settings.ts` — user settings as JSON in the app's data folder
   (`~/Library/Application Support/Music Bar/settings.json`). `browsers` is the
   list chosen in setup; Music Bar only ever talks to those browsers, and to
@@ -262,10 +286,10 @@ round trip through AppleScript into the browser tab.
 | Kind of action | Rule | Helper (`src/renderer/now-playing.tsx`) | Examples |
 |---|---|---|---|
 | Toggle (has an on/off state) | Flip the UI at once; send only the **final state** 300ms after presses stop. Main must *set* the state (idempotent), never toggle it. | `debouncedToggle` | play/pause (`setPlaying`), loop (`setLoop`) |
-| Heavy action (rebuilds the queue or replaces the song) | Debounce: only the **last** press in a burst runs, 300ms after presses stop. Related actions share a key so the last one wins. | `debounceAction(key, run)` | Start Radio (row and ⌘R), ⌘↵ radio from search (key `'radio'`) |
+| Heavy action (rebuilds the queue or replaces the song) | Debounce: only the **last** press in a burst runs, 300ms after presses stop. Related actions share a key so the last one wins. | `debounceAction(key, run)` | Start Radio (row and ⌘R), ⌘↵ radio from search (key `'radio'`). Playing from search or an album returns to the card, so it can't be pressed twice. |
 | Countable step (each press means one step) | No debounce: every press runs. | `act` | previous / next (⌘H / ⌘L) |
 | Additive, repeatable on purpose | No debounce. | — | ⇧↵ play next (queueing several songs is the point) |
-| One-off with a busy state | Ignore presses while it runs. | flag, e.g. `loadingTab`, `openingIn`, `openingTab`, `liking` | Load an inactive tab, open YouTube Music in a browser, go to the playing tab (cover, ⌘⇧O), like (⌘⇧L) |
+| One-off with a busy state | Ignore presses while it runs. | flag, e.g. `loadingTab`, `openingIn`, `openingTab`, `liking`, `queueingCollection` | Load an inactive tab, open YouTube Music in a browser, go to the playing tab (cover, ⌘⇧O), like (⌘⇧L), ⇧↵ on an album or playlist (Spotify adds its songs one by one) |
 
 Also:
 - Main runs actions one at a time in order (`enqueue` in `youtube-music.ts`),
